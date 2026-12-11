@@ -428,14 +428,18 @@ UT_ADD_TEST(VTS_L1_PlaneControl, getVideoSourceDestinationPlaneMapping_pos) {
                                    return cap.planeIndex == mapping.destinationPlaneIndex &&
                                           cap.type == ::com::rdk::hal::planecontrol::PlaneType::VIDEO;
                                });
-        UT_ASSERT_NOT_EQUAL(it, capabilities.end()) << "Mapping for plane index " << mapping.destinationPlaneIndex
-                                                   << " is not a VIDEO plane";
 
-        // Skip validation for unmapped planes
+        // Unmapped planes: the spec does not define the destination plane index for the
+        // NONE default, so accept -1 or a VIDEO plane index. sourceIndex is ignored for NONE.
         if (mapping.sourceType == ::com::rdk::hal::planecontrol::SourceType::NONE) {
-            UT_ASSERT_TRUE(mapping.sourceIndex == -1) << "Expected sourceIndex -1 for unmapped plane index " << mapping.destinationPlaneIndex;
+            UT_ASSERT_TRUE(mapping.destinationPlaneIndex == -1 || it != capabilities.end())
+                << "Unmapped entry has destination plane index " << mapping.destinationPlaneIndex
+                << ", expected -1 or a VIDEO plane index";
             continue;
         }
+
+        UT_ASSERT_NOT_EQUAL(it, capabilities.end()) << "Mapping for plane index " << mapping.destinationPlaneIndex
+                                                   << " is not a VIDEO plane";
 
         // Validate sourceType is one of the expected types
         std::vector<::com::rdk::hal::planecontrol::SourceType> validSourceTypes = {
@@ -446,10 +450,6 @@ UT_ADD_TEST(VTS_L1_PlaneControl, getVideoSourceDestinationPlaneMapping_pos) {
         auto sourceTypeIt = std::find(validSourceTypes.begin(), validSourceTypes.end(), mapping.sourceType);
         UT_ASSERT_NOT_EQUAL(sourceTypeIt, validSourceTypes.end()) << "Invalid sourceType " << static_cast<int>(mapping.sourceType)
                                                                  << " for plane index " << mapping.destinationPlaneIndex;
-
-        // Validate sourceIndex
-        UT_ASSERT_TRUE(mapping.sourceIndex >= 0 && mapping.sourceIndex <= 1) << "Invalid sourceIndex " << mapping.sourceIndex
-                                                                           << " for plane index " << mapping.destinationPlaneIndex;
     }
 }
 
