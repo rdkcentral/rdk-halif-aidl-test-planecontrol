@@ -65,6 +65,7 @@
 #include "vts_videodecoder.h"
 #include "vts_planecontrol.h"
 #include "vts_planecontrol_test.h"
+#include "vts_planecontrol_playback.h"
 #include "vts_hdmioutput.h"
 #include <algorithm>
 #include <condition_variable>
@@ -133,6 +134,7 @@ public:
     bool aidlReturn = false;
     bool mPlaneListenerRegistered = false;
     IAVBufferHelper* mAVbufferHelper = nullptr;
+    std::function<void(const PlaneControlPlaybackResult&)> mPlaybackCompleted;
 
     void SetUp() override
     {
@@ -440,6 +442,9 @@ public:
                         }
                         if (isVideoDecoderUsable(_decoderId))
                         {
+                            if (mPlaybackCompleted &&
+                                !checkDecoderSupportsConfig(_decoderId, _capabilities, testConfig, false))
+                                continue;
                             decoderId = _decoderId;
                             decoderHandle = _decoderHandle;
                             decoderControlListener = _controlListener;
@@ -459,6 +464,11 @@ public:
 
 
                     IAVClock::Id clockId;
+                    if (mPlaybackCompleted && gVideosinks_hfp.availableClocks_hfp.empty())
+                    {
+                        UT_LOG_WARNING("No AV clock available for video playback");
+                        continue;
+                    }
                     if (!gVideosinks_hfp.availableClocks_hfp.empty())
                     {
                         clockId.value = gVideosinks_hfp.availableClocks_hfp[0];
@@ -483,6 +493,8 @@ public:
                                            testConfig, mAVbufferHelper, isSinkAttached);
 
                     decoderControlListener->resetQueues();
+                    if (mPlaybackCompleted)
+                        decoderEventListener->resetQueues();
                     sinkControlListener->resetFirstFrameRendered();
                     sinkEventListener->resetFirstFrameRendered();
 
@@ -533,6 +545,17 @@ public:
                 }
                 if (decodeTest != nullptr)
                 {
+                    if (mPlaybackCompleted)
+                    {
+                        PlaneControlPlaybackResult result;
+                        decodeTest->getDecoderMetrics(result.framesDecoded, result.decodeErrors,
+                                                      result.framesDropped);
+                        result.decoderErrors = decoderEventListener->getErrorCount();
+                        result.firstFrameRendered = !sinkEventListener->getFirstPTS().empty();
+                        result.endOfStream = !sinkEventListener->getEosPTS().empty();
+                        result.underflows = sinkEventListener->getUnderflowCount();
+                        mPlaybackCompleted(result);
+                    }
                     decodeTest->closeDecoderSession();
                 }
                 if (!planeConfig.planeMappings.empty())
@@ -570,7 +593,10 @@ public:
         }
     }
 
-    void runSingleProcessTest(const char *testName, bool secureDecode = false)
+    void runSingleProcessTest(
+        const char *testName, bool secureDecode = false,
+        const std::string& stream = {},
+        const std::function<bool(videoDecoderTestConfiguration_t&)>& prepare = {})
     {
         vector<videoDecoderTestConfiguration_t> decoderConfigs;
         vector<planeControlTestConfig_t> planeConfigs;
@@ -684,6 +710,9 @@ public:
             UT_FAIL_FATAL("No decoder configurations found for Plane Control test");
             return;
         }
+        if (prepare && std::none_of(decoderConfigs.begin(), decoderConfigs.end(),
+            [&](const auto& entry) { return entry.streamName == stream; }))
+            UT_FAIL_FATAL("Requested video stream is not configured for the selected scenario");
         /* Steps that map a source type the destination VIDEO plane does not advertise (PlaneCapabilities.sourceTypes)
          * are skipped for every test, like the HDMI / composite connection filter above */
         {
@@ -762,9 +791,23 @@ public:
             std::set<std::tuple<int32_t, int32_t, int32_t, uint32_t>>
                 streamVideoMappings;
             auto& decoderConfig = decoderConfigs[i];
+            if (prepare)
+            {
+                if (decoderConfig.streamName != stream)
+                    continue;
+                if (!prepare(decoderConfig))
+                {
+                    UT_FAIL_FATAL("Unable to prepare video playback stream");
+                }
+            }
             for (size_t j = 0; j < planeConfigs.size(); ++j)
             {
                 auto& planeConfig = planeConfigs[j];
+                if (prepare && (planeConfig.planeMappings.size() != 1 ||
+                    planeConfig.decoderIds.size() != 1 ||
+                    planeConfig.planeMappings[0].sourceType !=
+                        ::com::rdk::hal::planecontrol::SourceType::VIDEO_SINK))
+                    continue;
                 if (std::strcmp(testName, "Planecontrol_Mapping") == 0 &&
                     planeConfig.planeMappings.size() == 1 &&
                     planeConfig.decoderIds.size() == 1 &&
@@ -783,6 +826,8 @@ public:
                     }
                 }
                 runPlaneControlTest(decoderConfig, decoderConfig, planeConfig, secureDecode);
+                if (prepare && (HasFailure() || IsSkipped()))
+                    return;
             }
         }
     }
@@ -797,6 +842,7 @@ public:
         for (const auto& [_videoDecoderId, videoDecoder, videoDecoderControlListener, videoDecoderEventListener, videoDecoderCapabilities] : mVideoDecoderList)
         {
             VIDEODECODER_UNREGISTER_EVENT_SUCCESS(videoDecoder,videoDecoderEventListener);
+            delete videoDecoderCapabilities;
         }
         for (auto& entry : mHDMIInputList)
         {
@@ -826,7 +872,7 @@ public:
         }
         mHDMIOutputList.clear();
 
-        if (mPlaneControlListener != nullptr)
+        if (mPlaneControlListener != nullptr && gPlaneControlservice != nullptr)
         {
             bool unregisterResult = false;
             ::android::binder::Status status =
@@ -858,6 +904,33 @@ public:
 
     }
 };
+
+void vts_planecontrol_playback(
+    const char* scenario, const std::string& stream,
+    const std::function<bool(videoDecoderTestConfiguration_t&)>& prepare,
+    const std::function<void(const PlaneControlPlaybackResult&)>& completed)
+{
+    class Playback : public VTS_L3_PlaneControl
+    {
+        void TestBody() override {}
+    } playback;
+    struct Cleanup
+    {
+        Playback& playback;
+        ~Cleanup() { playback.TearDown(); }
+    } cleanup{playback};
+    playback.SetUp();
+    if (::testing::Test::HasFailure() || ::testing::Test::IsSkipped())
+        return;
+    size_t executions = 0;
+    playback.mPlaybackCompleted = [&](const PlaneControlPlaybackResult& result) {
+        ++executions;
+        completed(result);
+    };
+    playback.runSingleProcessTest(scenario, false, stream, prepare);
+    if (executions == 0 && !::testing::Test::HasFailure() && !::testing::Test::IsSkipped())
+        UT_IGNORE_TEST() << "No usable video mapping for stream " << stream;
+}
 
 /**
  * @brief Test the plane's ability to map video sources
