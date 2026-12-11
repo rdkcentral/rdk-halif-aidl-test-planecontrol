@@ -74,6 +74,30 @@ std::vector<int> videoPlaneIndex;
 std::vector<int> graphicsPlaneIndex;
 std::vector<com::rdk::hal::planecontrol::SourcePlaneMapping> planeMapping;
 
+/* Graphics plane tests set the plane VISIBLE and commit opaque content. Restore VISIBLE to its
+ * default (0, invisible) when the test leaves the scope, on every path (pass, assert, skip), so a
+ * later video test is not hidden behind the last graphics frame. */
+class GraphicsPlaneVisibleGuard
+{
+public:
+    explicit GraphicsPlaneVisibleGuard(int32_t planeIndex) : mPlaneIndex(planeIndex) {}
+    ~GraphicsPlaneVisibleGuard()
+    {
+        ::com::rdk::hal::PropertyValue propertyValue;
+        propertyValue.value = ::com::rdk::hal::PropertyValue::Value::make<
+            ::com::rdk::hal::PropertyValue::Value::intValue>(0);
+        bool aidl_return = false;
+        UT_LOG_INFO("Restoring graphics planeIndex=%d to VISIBLE=0", mPlaneIndex);
+        PLANE_CONTROL_SET_PROPERTY_POS(mPlaneIndex,
+            ::com::rdk::hal::planecontrol::Property::VISIBLE, propertyValue, aidl_return);
+    }
+    GraphicsPlaneVisibleGuard(const GraphicsPlaneVisibleGuard&) = delete;
+    GraphicsPlaneVisibleGuard& operator=(const GraphicsPlaneVisibleGuard&) = delete;
+
+private:
+    int32_t mPlaneIndex;
+};
+
 static const planeControl_Cap* findPlaneProfile(int32_t planeIndex)
 {
     for (const auto& cap : gPlaneControl_hfp)
@@ -572,6 +596,7 @@ void PlaneControlTest::run()
 
         PlaneControlGraphicsController graphicsBackground;
         const int32_t graphicsPlane = graphicsPlaneIndex.front();
+        GraphicsPlaneVisibleGuard graphicsVisibleGuard(graphicsPlane);
         setAndVerifyIntProperty(
             graphicsPlane, ::com::rdk::hal::planecontrol::Property::VISIBLE, 1);
         const bool connected = graphicsBackground.connectPlaneControlProvider(graphicsPlane);
@@ -764,6 +789,7 @@ void PlaneControlTest::run()
 
         for (const auto& index : graphicsPlaneIndex)
         {
+            GraphicsPlaneVisibleGuard graphicsVisibleGuard(index);
             setAndVerifyIntProperty(
                 index, ::com::rdk::hal::planecontrol::Property::VISIBLE, 1);
             if (clientMode)
