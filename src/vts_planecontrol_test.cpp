@@ -667,6 +667,16 @@ void PlaneControlTest::run()
             }
         }
 
+        /* The background buffer is on display; clear the screen with a second, transparent buffer */
+        PlaneControlGraphicsController::GraphicsFbClientBuffer transparentBuffer;
+        UT_LOG_INFO("Clearing graphics plane %d with a transparent buffer before destroying the buffers", graphicsPlane);
+        UT_ASSERT_TRUE(graphicsBackground.createGraphicsFbBuffer(1280, 720, transparentBuffer))
+            << "Failed to create transparent buffer for plane " << graphicsPlane;
+        UT_ASSERT_TRUE(graphicsBackground.commitTransparentBuffer(transparentBuffer))
+            << "Transparent buffer commit failed for plane " << graphicsPlane;
+        UT_ASSERT_TRUE(graphicsBackground.destroyGraphicsFbBuffer(transparentBuffer))
+            << "Failed to destroy transparent buffer for plane " << graphicsPlane;
+
         UT_ASSERT_TRUE(graphicsBackground.destroyGraphicsFbBuffer(backgroundBuffer))
             << "Failed to destroy graphics background for plane " << graphicsPlane;
         graphicsBackground.disconnectPlaneControlProvider();
@@ -915,6 +925,11 @@ void PlaneControlTest::run()
                         std::this_thread::sleep_for(std::chrono::milliseconds(mPlaneConfig.delay_between_steps));
                     }
                 }
+
+                /* fb1 is on display; clear the screen with fb2 (released) before destroying the buffers */
+                UT_LOG_INFO("Clearing graphics plane %d with a transparent buffer before destroying the buffers", index);
+                UT_ASSERT_TRUE(graphicsClient.commitTransparentBuffer(fb2))
+                    << "Transparent buffer commit failed for plane: " << index;
 
                 UT_ASSERT_TRUE(graphicsClient.destroyGraphicsFbBuffer(fb1.graphicsFbId))
                     << "destroyGraphicsFbBuffer FB1 failed for plane: " << index;

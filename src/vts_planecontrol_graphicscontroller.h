@@ -73,6 +73,10 @@ public:
         int32_t width, int32_t height, uint8_t r, uint8_t g, uint8_t b,
         GraphicsFbClientBuffer& outBuffer);
     bool commitGraphicsFbBuffer(int32_t graphicsFbId, bool& accepted);
+    // Fill the buffer with transparent pixels (all zero, alpha 0), commit it and wait until it is on
+    // display, so the graphics plane does not keep the last frame once the buffers are destroyed.
+    // The buffer must not be the one on display.
+    bool commitTransparentBuffer(const GraphicsFbClientBuffer& buffer, int timeoutMs = 1200);
     bool waitForReleasedGraphicsFb(int32_t& oldGraphicsFbId, int64_t& elapsedRealtimeNanos, int timeoutMs = 1200);
     bool destroyGraphicsFbBuffer(int32_t graphicsFbId);
     bool destroyGraphicsFbBuffer(GraphicsFbClientBuffer& buffer);
