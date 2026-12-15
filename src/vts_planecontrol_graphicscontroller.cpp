@@ -129,6 +129,22 @@ void PlaneControlGraphicsController::disconnectPlaneControlProvider()
     releaseCv_.notify_all();
 }
 
+int32_t PlaneControlGraphicsController::getMaxGraphicsFrameBuffers()
+{
+    if (graphicsFbProvider_ == nullptr)
+    {
+        return -1;
+    }
+    com::rdk::hal::planecontrol::GraphicsFbCapabilities caps;
+    ::android::binder::Status binderStatus = graphicsFbProvider_->getCapabilities(&caps);
+    if (!binderStatus.isOk())
+    {
+        std::cerr << "IGraphicsFbProvider::getCapabilities failed: " << binderStatus.toString8().c_str() << "\n";
+        return -1;
+    }
+    return caps.maxGraphicsFrameBuffers;
+}
+
 bool PlaneControlGraphicsController::createGraphicsFbBuffer(int32_t width, int32_t height, GraphicsFbClientBuffer& outBuffer)
 {
     if (graphicsFbProvider_ == nullptr)
@@ -248,11 +264,13 @@ bool PlaneControlGraphicsController::commitTransparentBuffer(const GraphicsFbCli
         return false;
     }
 
-    /* The previous buffer is released once the transparent one is on display */
+    /* commitGraphicsFb() does not wait for the display: the previous buffer is released only once the
+     * transparent one has replaced it on screen, so without that release the clear is not confirmed */
     if (!waitForReleasedGraphicsFb(releasedId, elapsedNs, timeoutMs))
     {
         UT_LOG_WARNING("Transparent graphicsFbId %d committed, but no buffer release reported within %d ms",
                        buffer.graphicsFbId, timeoutMs);
+        return false;
     }
     return true;
 }

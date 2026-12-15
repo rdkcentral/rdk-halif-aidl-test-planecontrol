@@ -667,15 +667,52 @@ void PlaneControlTest::run()
             }
         }
 
-        /* The background buffer is on display; clear the screen with a second, transparent buffer */
-        PlaneControlGraphicsController::GraphicsFbClientBuffer transparentBuffer;
-        UT_LOG_INFO("Clearing graphics plane %d with a transparent buffer before destroying the buffers", graphicsPlane);
-        UT_ASSERT_TRUE(graphicsBackground.createGraphicsFbBuffer(1280, 720, transparentBuffer))
-            << "Failed to create transparent buffer for plane " << graphicsPlane;
-        UT_ASSERT_TRUE(graphicsBackground.commitTransparentBuffer(transparentBuffer))
-            << "Transparent buffer commit failed for plane " << graphicsPlane;
-        UT_ASSERT_TRUE(graphicsBackground.destroyGraphicsFbBuffer(transparentBuffer))
-            << "Failed to destroy transparent buffer for plane " << graphicsPlane;
+        /* Cleanup only, not part of the Alpha check: failures here are warnings, not test failures.
+         * The background buffer is on display. If the provider allows a second framebuffer, show a
+         * transparent one so the plane does not keep the background; otherwise hide the plane before
+         * destroying the only buffer. */
+        const int32_t maxGraphicsFrameBuffers = graphicsBackground.getMaxGraphicsFrameBuffers();
+        bool clearedWithTransparentBuffer = false;
+        if (maxGraphicsFrameBuffers >= 2)
+        {
+            PlaneControlGraphicsController::GraphicsFbClientBuffer transparentBuffer;
+            UT_LOG_INFO("Clearing graphics plane %d with a transparent buffer before destroying the buffers", graphicsPlane);
+            if (graphicsBackground.createGraphicsFbBuffer(1280, 720, transparentBuffer))
+            {
+                clearedWithTransparentBuffer = graphicsBackground.commitTransparentBuffer(transparentBuffer);
+                if (!graphicsBackground.destroyGraphicsFbBuffer(transparentBuffer))
+                {
+                    UT_LOG_WARNING("Failed to destroy transparent buffer for plane %d", graphicsPlane);
+                }
+            }
+            if (!clearedWithTransparentBuffer)
+            {
+                UT_LOG_WARNING("Transparent buffer clear failed for plane %d; falling back to VISIBLE=0", graphicsPlane);
+            }
+        }
+        else
+        {
+            UT_LOG_INFO("maxGraphicsFrameBuffers=%d for plane %d: no second buffer for a transparent clear, using VISIBLE=0",
+                        maxGraphicsFrameBuffers, graphicsPlane);
+        }
+        if (!clearedWithTransparentBuffer)
+        {
+            ::com::rdk::hal::PropertyValue hideValue;
+            hideValue.value = ::com::rdk::hal::PropertyValue::Value::make<
+                ::com::rdk::hal::PropertyValue::Value::intValue>(0);
+            bool hidden = false;
+            ::android::binder::Status hideStatus = gPlaneControlservice->setProperty(
+                graphicsPlane, ::com::rdk::hal::planecontrol::Property::VISIBLE, hideValue, &hidden);
+            if (!hideStatus.isOk() || !hidden)
+            {
+                UT_LOG_WARNING("VISIBLE=0 before destroying the background failed for plane %d", graphicsPlane);
+            }
+            else
+            {
+                UT_LOG_INFO("Graphics plane %d set to VISIBLE=0; it may still show the last frame if the HAL does not hide it",
+                            graphicsPlane);
+            }
+        }
 
         UT_ASSERT_TRUE(graphicsBackground.destroyGraphicsFbBuffer(backgroundBuffer))
             << "Failed to destroy graphics background for plane " << graphicsPlane;
