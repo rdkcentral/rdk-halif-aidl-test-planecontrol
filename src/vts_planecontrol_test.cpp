@@ -594,6 +594,19 @@ void PlaneControlTest::run()
             return;
         }
 
+        /* Skip before the graphics background is drawn: a later skip would leave it on the display */
+        const bool anyPlaneSupportsAlpha = std::any_of(
+            mPlaneConfig.planeMappings.begin(), mPlaneConfig.planeMappings.end(),
+            [](const auto& map)
+            {
+                const planeControl_Cap* cap = findPlaneProfile(map.destinationPlaneIndex);
+                return cap != nullptr && cap->supportsAlpha;
+            });
+        if (!anyPlaneSupportsAlpha)
+        {
+            GTEST_SKIP() << "Skipping ALPHA: supportsAlpha is false for all mapped planes";
+        }
+
         PlaneControlGraphicsController graphicsBackground;
         const int32_t graphicsPlane = graphicsPlaneIndex.front();
         GraphicsPlaneVisibleGuard graphicsVisibleGuard(graphicsPlane);
@@ -647,7 +660,6 @@ void PlaneControlTest::run()
             {
                 UT_LOG_INFO("Skipping ALPHA for plane %d: supportsAlpha is false",
                             map.destinationPlaneIndex);
-                GTEST_SKIP() << "Skipping ALPHA for plane " << map.destinationPlaneIndex << ": supportsAlpha is false";
                 continue;
             }
 
