@@ -543,19 +543,20 @@ public:
                 {
                     decoderThread->join();
                 }
+                PlaneControlPlaybackResult playbackResult;
+                const bool hasPlaybackCompleted = mPlaybackCompleted != nullptr;
+                if (hasPlaybackCompleted && decodeTest != nullptr)
+                {
+                    decodeTest->getDecoderMetrics(playbackResult.framesDecoded,
+                                                  playbackResult.decodeErrors,
+                                                  playbackResult.framesDropped);
+                    playbackResult.decoderErrors = decoderEventListener->getErrorCount();
+                    playbackResult.firstFrameRendered = !sinkEventListener->getFirstPTS().empty();
+                    playbackResult.endOfStream = !sinkEventListener->getEosPTS().empty();
+                    playbackResult.underflows = sinkEventListener->getUnderflowCount();
+                }
                 if (decodeTest != nullptr)
                 {
-                    if (mPlaybackCompleted)
-                    {
-                        PlaneControlPlaybackResult result;
-                        decodeTest->getDecoderMetrics(result.framesDecoded, result.decodeErrors,
-                                                      result.framesDropped);
-                        result.decoderErrors = decoderEventListener->getErrorCount();
-                        result.firstFrameRendered = !sinkEventListener->getFirstPTS().empty();
-                        result.endOfStream = !sinkEventListener->getEosPTS().empty();
-                        result.underflows = sinkEventListener->getUnderflowCount();
-                        mPlaybackCompleted(result);
-                    }
                     decodeTest->closeDecoderSession();
                 }
                 if (!planeConfig.planeMappings.empty())
@@ -578,6 +579,10 @@ public:
                                     unmapMappings.size(), testConfig.streamName.c_str());
                         PLANE_CONTROL_SET_VIDEO_SOURCE_MAPPING_POS(unmapMappings, unmapResult);
                     }
+                }
+                if (hasPlaybackCompleted)
+                {
+                    mPlaybackCompleted(playbackResult);
                 }
             }
         }
