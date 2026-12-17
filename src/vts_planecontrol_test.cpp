@@ -314,6 +314,15 @@ void PlaneControlTest::stopInputSources()
 // PlaneControlTest::run
 // ---------------------------------------------------------------------------
 
+/* Swapping maps the video again, and a newly mapped plane shows only frames that are still queued: it needs a
+ * running video. Vsync asks no question. */
+bool PlaneControlTest::pausesOnLastFrame(const std::string& testName)
+{
+    return !isGraphicsPlaneTestName(testName) &&
+           testName != "Planecontrol_Swapping" &&
+           testName != "Planecontrol_Vsync";
+}
+
 void PlaneControlTest::run()
 {
     if (isGraphicsPlaneTestName(mPlaneConfig.testName) && graphicsPlaneIndex.empty())
@@ -407,6 +416,13 @@ void PlaneControlTest::run()
             setAndVerifyIntProperty(
                 mapping.destinationPlaneIndex,
                 ::com::rdk::hal::planecontrol::Property::VISIBLE, 1);
+        }
+
+        /* From here the tests change the plane and ask the user about the picture, so it must stay on the screen */
+        if (mWaitForPausedPicture && !mWaitForPausedPicture())
+        {
+            UT_ASSERT_TRUE(false) << "The video was not paused on its last frame: " << mPlaneConfig.testName;
+            return;
         }
         if (mPlaneConfig.testName == "Planecontrol_Mapping")
         {
@@ -571,9 +587,18 @@ void PlaneControlTest::run()
                     ::com::rdk::hal::planecontrol::Property::OVERSCAN, propertyValue, aidl_return);
                 std::this_thread::sleep_for(std::chrono::milliseconds(mPlaneConfig.delay_between_steps));
                 char prompt[256];
-                snprintf(prompt, sizeof(prompt),
-                         "Validate %s: did plane overscan changed ?",
-                         mPlaneConfig.testName.c_str());
+                if (overscan == 0)
+                {
+                    snprintf(prompt, sizeof(prompt),
+                             "Validate %s: overscan is 0%%. Is the full image visible?",
+                             mPlaneConfig.testName.c_str());
+                }
+                else
+                {
+                    snprintf(prompt, sizeof(prompt),
+                             "Validate %s: overscan is now %u%%. Did the plane overscan change?",
+                             mPlaneConfig.testName.c_str(), overscan);
+                }
                 bool result = askUserYesNo(prompt);
                 UT_ASSERT_TRUE(result);
             }
@@ -581,6 +606,8 @@ void PlaneControlTest::run()
                 ::com::rdk::hal::PropertyValue::Value::intValue>(0);
             PLANE_CONTROL_SET_PROPERTY_POS(map.destinationPlaneIndex,
                 ::com::rdk::hal::planecontrol::Property::OVERSCAN, propertyValue, aidl_return);
+            /* Show the normal picture again before the video ends */
+            std::this_thread::sleep_for(std::chrono::milliseconds(mPlaneConfig.delay_between_steps));
         }
     }
     // Alpha
@@ -827,8 +854,8 @@ void PlaneControlTest::run()
             std::this_thread::sleep_for(std::chrono::milliseconds(mPlaneConfig.delay_between_steps));
             char prompt[256];
             snprintf(prompt, sizeof(prompt),
-                     "Validate %s: did plane Size change ?",
-                     mPlaneConfig.testName.c_str());
+                     "Validate %s: plane size is now %ux%u. Did the plane size change?",
+                     mPlaneConfig.testName.c_str(), size.second, size.first);
             bool result = askUserYesNo(prompt);
             UT_LOG_INFO("WindowSize validation completed for planeIndex=%d: result=%s",
                         map.destinationPlaneIndex, result ? "yes" : "no");

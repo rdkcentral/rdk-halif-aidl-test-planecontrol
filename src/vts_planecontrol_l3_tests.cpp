@@ -481,6 +481,10 @@ public:
                     decodeTest = std::make_unique<videoDecoderTest>(decoderId, decoderHandle, decoderControlListener,
                                            decoderEventListener, mAVBufferManager, effectiveSecureDecode,
                                            testConfig, mAVbufferHelper, isSinkAttached);
+                    if (PlaneControlTest::pausesOnLastFrame(planeConfig.testName))
+                    {
+                        sinkTest->enablePauseOnLastFrame();
+                    }
 
                     decoderControlListener->resetQueues();
                     sinkControlListener->resetFirstFrameRendered();
@@ -505,10 +509,20 @@ public:
                                    sinkEventListener->waitForFFR(std::chrono::seconds(10));
                         });
                     }
+                    if (sinkTest != nullptr && PlaneControlTest::pausesOnLastFrame(planeConfig.testName))
+                    {
+                        planeControlTest.setPausedPictureWait([&]() {
+                            return sinkTest->waitUntilPaused(std::chrono::seconds(10));
+                        });
+                    }
                     planeControlTest.run();
                 }
                 catch (...)
                 {
+                    if (sinkTest != nullptr)
+                    {
+                        sinkTest->resumePlayback();
+                    }
                     if ((sinkThread != nullptr) && sinkThread->joinable())
                     {
                         sinkThread->join();
@@ -522,6 +536,11 @@ public:
                         decodeTest->closeDecoderSession();
                     }
                     throw;
+                }
+                /* All questions are answered: let the video end */
+                if (sinkTest != nullptr)
+                {
+                    sinkTest->resumePlayback();
                 }
                 if ((sinkThread != nullptr) && sinkThread->joinable())
                 {
