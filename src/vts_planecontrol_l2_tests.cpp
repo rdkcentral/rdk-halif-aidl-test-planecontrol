@@ -125,18 +125,27 @@ protected:
     static void TearDownTestSuite() {
         UT_LOG_INFO("Tearing down VTS_L2_PlaneControl test suite");
 
-        // Step 1: Cleanup - Unmap all mappings
+        // Step 1: Cleanup - Unmap only the sources that are currently mapped
+        std::vector<SourcePlaneMapping> existingMappings;
+        auto getStatus = gPlaneControlservice->getVideoSourceDestinationPlaneMapping(&existingMappings);
+        if (!getStatus.isOk()) {
+            UT_LOG_ERROR("Failed to get mappings for final cleanup");
+            return;
+        }
         std::vector<SourcePlaneMapping> cleanupMappings;
-        for (const auto& sourceType : sAllSourceTypes) {
-            for (int sourceIndex = 0; sourceIndex <= 1; ++sourceIndex) {
-                SourcePlaneMapping unmap;
-                unmap.sourceType = sourceType;
-                unmap.sourceIndex = sourceIndex;
+        for (const auto& existing : existingMappings) {
+            if (existing.sourceType != SourceType::NONE) {
+                SourcePlaneMapping unmap = existing;
                 unmap.destinationPlaneIndex = -1;
                 cleanupMappings.push_back(unmap);
             }
         }
-        UT_LOG_INFO("Calling setVideoSourceDestinationPlaneMapping for final cleanup");
+        if (cleanupMappings.empty()) {
+            UT_LOG_INFO("No mapped sources left, skipping final cleanup");
+            return;
+        }
+        UT_LOG_INFO("Calling setVideoSourceDestinationPlaneMapping for final cleanup of %zu source(s)",
+                    cleanupMappings.size());
         bool mappingResult;
         auto status = gPlaneControlservice->setVideoSourceDestinationPlaneMapping(cleanupMappings, &mappingResult);
         UT_LOG_INFO("Result setVideoSourceDestinationPlaneMapping(cleanup, OUT:mappingResult:[%d], status:[isOK:%s, exception:%s])",
