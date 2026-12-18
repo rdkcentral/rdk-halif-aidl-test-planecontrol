@@ -69,10 +69,17 @@ public:
     bool connectPlaneControlProvider(int32_t planeResourceIndex = 0);
     void disconnectPlaneControlProvider();
     bool createGraphicsFbBuffer(int32_t width, int32_t height, GraphicsFbClientBuffer& outBuffer);
+    // Read GraphicsFbCapabilities.maxGraphicsFrameBuffers from the connected provider; returns -1 on failure.
+    int32_t getMaxGraphicsFrameBuffers();
     bool createAndCommitSolidColorBuffer(
         int32_t width, int32_t height, uint8_t r, uint8_t g, uint8_t b,
         GraphicsFbClientBuffer& outBuffer);
     bool commitGraphicsFbBuffer(int32_t graphicsFbId, bool& accepted);
+    // Fill the buffer with transparent pixels (all zero, alpha 0), commit it and wait until it is on
+    // display, so the graphics plane does not keep the last frame once the buffers are destroyed.
+    // The buffer must not be the one on display. Returns false if the commit is not accepted or no
+    // buffer release (i.e. no confirmation the transparent frame is on display) arrives within timeoutMs.
+    bool commitTransparentBuffer(const GraphicsFbClientBuffer& buffer, int timeoutMs = 1200);
     bool waitForReleasedGraphicsFb(int32_t& oldGraphicsFbId, int64_t& elapsedRealtimeNanos, int timeoutMs = 1200);
     bool destroyGraphicsFbBuffer(int32_t graphicsFbId);
     bool destroyGraphicsFbBuffer(GraphicsFbClientBuffer& buffer);

@@ -298,21 +298,30 @@ static bool drawPpmImageToDmaBuf(
 
 bool askUserYesNo(const std::string& question)
 {
+    /* UT_LOG is printed at every UT_LOG_LEVEL: the user must always see the question */
+    bool showQuestion = true;
     while (true)
     {
-        UT_LOG_INFO("%s (yes/no): ", question.c_str());
+        if (showQuestion)
+        {
+            UT_LOG("%s (yes/no): ", question.c_str());
+        }
+        showQuestion = true;
 
         std::string input;
         if (!std::getline(std::cin, input))
         {
-            UT_LOG_INFO("No user input available (EOF)");
+            UT_LOG("No user input available (EOF)");
             return false;
         }
 
         const auto first = input.find_first_not_of(" \t\n\r");
         if (first == std::string::npos)
         {
-            input.clear();
+            /* Empty line: the Enter typed in the test menu is still waiting here. It is not an answer, so
+             * keep waiting without an error and without repeating the question */
+            showQuestion = false;
+            continue;
         }
         else
         {
@@ -324,16 +333,16 @@ bool askUserYesNo(const std::string& question)
 
         if (input == "yes" || input == "y")
         {
-            UT_LOG_INFO("User selected YES");
+            UT_LOG("User selected YES");
             return true;
         }
         if (input == "no" || input == "n")
         {
-            UT_LOG_INFO("User selected NO");
+            UT_LOG("User selected NO");
             return false;
         }
 
-        UT_LOG_INFO("Invalid input. Please type \"yes\" or \"no\".");
+        UT_LOG("Invalid input. Please type \"yes\" or \"no\".");
     }
 }
 
