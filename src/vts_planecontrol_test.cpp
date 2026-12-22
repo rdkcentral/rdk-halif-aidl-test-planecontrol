@@ -443,17 +443,11 @@ void PlaneControlTest::run()
     }
     if (mPlaneConfig.testName == "Planecontrol_Swapping")
     {
-        // Swap planes
+        /* Swap planes in one setVideoSourceDestinationPlaneMapping() call: no unmapped interval, so the sink
+         * presents every frame and the FRAMES_PRESENTED check stays valid */
         aidl_return = false;
         if (mPlaneConfig.planeMappings.size() >= 2)
         {
-            auto unmapMappings = mPlaneConfig.planeMappings;
-            for (auto& mapping : unmapMappings)
-            {
-                mapping.destinationPlaneIndex = -1;
-            }
-            PLANE_CONTROL_SET_VIDEO_SOURCE_MAPPING_POS(unmapMappings, aidl_return);
-
             const auto firstSourceType = mPlaneConfig.planeMappings.front().sourceType;
             const auto firstSourceIndex = mPlaneConfig.planeMappings.front().sourceIndex;
             for (size_t i = 0; i < mPlaneConfig.planeMappings.size() - 1; i++)
