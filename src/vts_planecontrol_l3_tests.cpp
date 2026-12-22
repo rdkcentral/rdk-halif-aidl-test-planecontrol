@@ -473,6 +473,12 @@ public:
                     sinkTest = std::make_unique<VideoSinkTest>(sinkId, sinkHandle, decoderHandle, sinkControlListener, sinkEventListener,
                                        decoderControlListener, mAVBufferManager, decoderId, clockId, sinkConfig, false,
                                        isPlaneMapped);
+                    if (planeConfig.testName == "Planecontrol_Swapping")
+                    {
+                        /* The swap happens during playback: the sink may not present the frames due while the planes
+                         * are reconfigured, so FRAMES_PRESENTED can be lower than FRAMES_RECEIVED */
+                        sinkTest->allowPresentationLossDuringPlaneSwap();
+                    }
 
                     bool isSinkAttached = (sinkHandle != nullptr);
                     const bool effectiveSecureDecode = secureDecode && decoderSupportsSecure;
