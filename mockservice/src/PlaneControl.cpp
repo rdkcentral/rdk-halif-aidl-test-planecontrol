@@ -374,13 +374,17 @@ namespace com {
                         }
                     }
 
-                    // Step 2: Check for already mapped planes
+                    // Step 2: Check for already mapped planes. A plane is only in use if its current source is not
+                    // remapped or unmapped by this same call, so main/PIP swaps work in one call (plane_control.md 3a/3b)
                     for (const auto& mapping : listSourcePlaneMapping) {
                         if (mapping.destinationPlaneIndex != -1) {
                             auto it = mVideoPlaneMappings.find(mapping.destinationPlaneIndex);
                             if (it != mVideoPlaneMappings.end()) {
                                 const auto& currentMapping = it->second;
-                                if (currentMapping.sourceType != SourceType::NONE && currentMapping.sourceIndex != -1) {
+                                const bool currentSourceMoves = seenSources.count(
+                                    std::make_pair(currentMapping.sourceType, currentMapping.sourceIndex)) > 0;
+                                if (currentMapping.sourceType != SourceType::NONE && currentMapping.sourceIndex != -1 &&
+                                    !currentSourceMoves) {
                                     *_aidl_return = false;
                                     std::cout << "[SERVICE] Plane already mapped to another Source " << std::endl;
                                     return android::binder::Status::fromExceptionCode(android::binder::Status::EX_ILLEGAL_STATE);
@@ -389,20 +393,18 @@ namespace com {
                         }
                     }
 
-                    // Step 3: Apply mappings or unmap
+                    // Step 3: Release the current planes of every listed source, then apply the new mappings
                     *_aidl_return = true; // Default to true for valid operations
-                    for (const auto& mapping : listSourcePlaneMapping) {
-                        if (mapping.destinationPlaneIndex == -1) {
-                            for (auto it = mVideoPlaneMappings.begin(); it != mVideoPlaneMappings.end();) {
-                                if (it->second.sourceType == mapping.sourceType &&
-                                    it->second.sourceIndex == mapping.sourceIndex) {
-                                    std::cout << "[SERVICE] unmapping destinationPlaneIndex " << it->first << std::endl;
-                                    it = mVideoPlaneMappings.erase(it);
-                                } else {
-                                    ++it;
-                                }
-                            }
+                    for (auto it = mVideoPlaneMappings.begin(); it != mVideoPlaneMappings.end();) {
+                        if (seenSources.count(std::make_pair(it->second.sourceType, it->second.sourceIndex)) > 0) {
+                            std::cout << "[SERVICE] unmapping destinationPlaneIndex " << it->first << std::endl;
+                            it = mVideoPlaneMappings.erase(it);
                         } else {
+                            ++it;
+                        }
+                    }
+                    for (const auto& mapping : listSourcePlaneMapping) {
+                        if (mapping.destinationPlaneIndex != -1) {
                             std::cout << "[SERVICE] Map source to the destination plane " << mapping.destinationPlaneIndex << std::endl;
                             mVideoPlaneMappings[mapping.destinationPlaneIndex] = mapping;
                         }
