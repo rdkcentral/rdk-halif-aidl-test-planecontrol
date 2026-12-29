@@ -298,6 +298,8 @@ static bool drawPpmImageToDmaBuf(
 
 bool askUserYesNo(const std::string& question)
 {
+    /* UT_LOG is printed at every UT_LOG_LEVEL: the user must always see the question */
+    bool showQuestion = true;
     while (true)
     {
         // Printed directly (not via UT_LOG) so the prompt is shown at any UT_LOG_LEVEL
@@ -315,7 +317,10 @@ bool askUserYesNo(const std::string& question)
         const auto first = input.find_first_not_of(" \t\n\r");
         if (first == std::string::npos)
         {
-            input.clear();
+            /* Empty line: the Enter typed in the test menu is still waiting here. It is not an answer, so
+             * keep waiting without an error and without repeating the question */
+            showQuestion = false;
+            continue;
         }
         else
         {
@@ -327,12 +332,12 @@ bool askUserYesNo(const std::string& question)
 
         if (input == "yes" || input == "y")
         {
-            UT_LOG_INFO("User selected YES");
+            UT_LOG("User selected YES");
             return true;
         }
         if (input == "no" || input == "n")
         {
-            UT_LOG_INFO("User selected NO");
+            UT_LOG("User selected NO");
             return false;
         }
 

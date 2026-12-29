@@ -129,6 +129,22 @@ void PlaneControlGraphicsController::disconnectPlaneControlProvider()
     releaseCv_.notify_all();
 }
 
+int32_t PlaneControlGraphicsController::getMaxGraphicsFrameBuffers()
+{
+    if (graphicsFbProvider_ == nullptr)
+    {
+        return -1;
+    }
+    com::rdk::hal::planecontrol::GraphicsFbCapabilities caps;
+    ::android::binder::Status binderStatus = graphicsFbProvider_->getCapabilities(&caps);
+    if (!binderStatus.isOk())
+    {
+        std::cerr << "IGraphicsFbProvider::getCapabilities failed: " << binderStatus.toString8().c_str() << "\n";
+        return -1;
+    }
+    return caps.maxGraphicsFrameBuffers;
+}
+
 bool PlaneControlGraphicsController::createGraphicsFbBuffer(int32_t width, int32_t height, GraphicsFbClientBuffer& outBuffer)
 {
     if (graphicsFbProvider_ == nullptr)
@@ -209,6 +225,51 @@ bool PlaneControlGraphicsController::commitGraphicsFbBuffer(int32_t graphicsFbId
     if (!binderStatus.isOk())
     {
         std::cerr << "commitGraphicsFb failed: " << binderStatus.toString8().c_str() << "\n";
+        return false;
+    }
+    return true;
+}
+
+bool PlaneControlGraphicsController::commitTransparentBuffer(const GraphicsFbClientBuffer& buffer, int timeoutMs)
+{
+    if (buffer.graphicsFbId < 0 || buffer.fd < 0)
+    {
+        return false;
+    }
+
+    const size_t mapLength = static_cast<size_t>(buffer.offset) +
+        static_cast<size_t>(buffer.stride) * static_cast<size_t>(buffer.height);
+    void* mapped = mmap(nullptr, mapLength, PROT_READ | PROT_WRITE, MAP_SHARED, buffer.fd, 0);
+    if (mapped == MAP_FAILED)
+    {
+        std::cerr << "commitTransparentBuffer: mmap failed for graphicsFbId " << buffer.graphicsFbId << "\n";
+        return false;
+    }
+    /* All bytes zero: B=G=R=0 and alpha=0, fully transparent */
+    memset(static_cast<uint8_t*>(mapped) + buffer.offset, 0,
+           static_cast<size_t>(buffer.stride) * static_cast<size_t>(buffer.height));
+    munmap(mapped, mapLength);
+
+    /* Drop release events left over from earlier commits, so the wait below is for this commit */
+    int32_t releasedId = -1;
+    int64_t elapsedNs = -1;
+    while (waitForReleasedGraphicsFb(releasedId, elapsedNs, 0))
+    {
+    }
+
+    bool accepted = false;
+    if (!commitGraphicsFbBuffer(buffer.graphicsFbId, accepted) || !accepted)
+    {
+        std::cerr << "commitTransparentBuffer: commit not accepted for graphicsFbId " << buffer.graphicsFbId << "\n";
+        return false;
+    }
+
+    /* commitGraphicsFb() does not wait for the display: the previous buffer is released only once the
+     * transparent one has replaced it on screen, so without that release the clear is not confirmed */
+    if (!waitForReleasedGraphicsFb(releasedId, elapsedNs, timeoutMs))
+    {
+        UT_LOG_WARNING("Transparent graphicsFbId %d committed, but no buffer release reported within %d ms",
+                       buffer.graphicsFbId, timeoutMs);
         return false;
     }
     return true;

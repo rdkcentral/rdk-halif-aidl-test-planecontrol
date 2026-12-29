@@ -74,6 +74,30 @@ std::vector<int> videoPlaneIndex;
 std::vector<int> graphicsPlaneIndex;
 std::vector<com::rdk::hal::planecontrol::SourcePlaneMapping> planeMapping;
 
+/* Graphics plane tests set the plane VISIBLE and commit opaque content. Restore VISIBLE to its
+ * default (0, invisible) when the test leaves the scope, on every path (pass, assert, skip), so a
+ * later video test is not hidden behind the last graphics frame. */
+class GraphicsPlaneVisibleGuard
+{
+public:
+    explicit GraphicsPlaneVisibleGuard(int32_t planeIndex) : mPlaneIndex(planeIndex) {}
+    ~GraphicsPlaneVisibleGuard()
+    {
+        ::com::rdk::hal::PropertyValue propertyValue;
+        propertyValue.value = ::com::rdk::hal::PropertyValue::Value::make<
+            ::com::rdk::hal::PropertyValue::Value::intValue>(0);
+        bool aidl_return = false;
+        UT_LOG_INFO("Restoring graphics planeIndex=%d to VISIBLE=0", mPlaneIndex);
+        PLANE_CONTROL_SET_PROPERTY_POS(mPlaneIndex,
+            ::com::rdk::hal::planecontrol::Property::VISIBLE, propertyValue, aidl_return);
+    }
+    GraphicsPlaneVisibleGuard(const GraphicsPlaneVisibleGuard&) = delete;
+    GraphicsPlaneVisibleGuard& operator=(const GraphicsPlaneVisibleGuard&) = delete;
+
+private:
+    int32_t mPlaneIndex;
+};
+
 static const planeControl_Cap* findPlaneProfile(int32_t planeIndex)
 {
     for (const auto& cap : gPlaneControl_hfp)
@@ -290,6 +314,15 @@ void PlaneControlTest::stopInputSources()
 // PlaneControlTest::run
 // ---------------------------------------------------------------------------
 
+/* Swapping maps the video again, and a newly mapped plane shows only frames that are still queued: it needs a
+ * running video. Vsync asks no question. */
+bool PlaneControlTest::pausesOnLastFrame(const std::string& testName)
+{
+    return !isGraphicsPlaneTestName(testName) &&
+           testName != "Planecontrol_Swapping" &&
+           testName != "Planecontrol_Vsync";
+}
+
 void PlaneControlTest::run()
 {
     if (isGraphicsPlaneTestName(mPlaneConfig.testName) && graphicsPlaneIndex.empty())
@@ -383,6 +416,13 @@ void PlaneControlTest::run()
             setAndVerifyIntProperty(
                 mapping.destinationPlaneIndex,
                 ::com::rdk::hal::planecontrol::Property::VISIBLE, 1);
+        }
+
+        /* From here the tests change the plane and ask the user about the picture, so it must stay on the screen */
+        if (mWaitForPausedPicture && !mWaitForPausedPicture())
+        {
+            UT_ASSERT_TRUE(false) << "The video was not paused on its last frame: " << mPlaneConfig.testName;
+            return;
         }
         if (mPlaneConfig.testName == "Planecontrol_Mapping")
         {
@@ -547,9 +587,18 @@ void PlaneControlTest::run()
                     ::com::rdk::hal::planecontrol::Property::OVERSCAN, propertyValue, aidl_return);
                 std::this_thread::sleep_for(std::chrono::milliseconds(mPlaneConfig.delay_between_steps));
                 char prompt[256];
-                snprintf(prompt, sizeof(prompt),
-                         "Validate %s: did plane overscan changed ?",
-                         mPlaneConfig.testName.c_str());
+                if (overscan == 0)
+                {
+                    snprintf(prompt, sizeof(prompt),
+                             "Validate %s: overscan is 0%%. Is the full image visible?",
+                             mPlaneConfig.testName.c_str());
+                }
+                else
+                {
+                    snprintf(prompt, sizeof(prompt),
+                             "Validate %s: overscan is now %u%%. Did the plane overscan change?",
+                             mPlaneConfig.testName.c_str(), overscan);
+                }
                 bool result = askUserYesNo(prompt);
                 UT_ASSERT_TRUE(result);
             }
@@ -557,6 +606,8 @@ void PlaneControlTest::run()
                 ::com::rdk::hal::PropertyValue::Value::intValue>(0);
             PLANE_CONTROL_SET_PROPERTY_POS(map.destinationPlaneIndex,
                 ::com::rdk::hal::planecontrol::Property::OVERSCAN, propertyValue, aidl_return);
+            /* Show the normal picture again before the video ends */
+            std::this_thread::sleep_for(std::chrono::milliseconds(mPlaneConfig.delay_between_steps));
         }
     }
     // Alpha
@@ -570,8 +621,22 @@ void PlaneControlTest::run()
             return;
         }
 
+        /* Skip before the graphics background is drawn: a later skip would leave it on the display */
+        const bool anyPlaneSupportsAlpha = std::any_of(
+            mPlaneConfig.planeMappings.begin(), mPlaneConfig.planeMappings.end(),
+            [](const auto& map)
+            {
+                const planeControl_Cap* cap = findPlaneProfile(map.destinationPlaneIndex);
+                return cap != nullptr && cap->supportsAlpha;
+            });
+        if (!anyPlaneSupportsAlpha)
+        {
+            GTEST_SKIP() << "Skipping ALPHA: supportsAlpha is false for all mapped planes";
+        }
+
         PlaneControlGraphicsController graphicsBackground;
         const int32_t graphicsPlane = graphicsPlaneIndex.front();
+        GraphicsPlaneVisibleGuard graphicsVisibleGuard(graphicsPlane);
         setAndVerifyIntProperty(
             graphicsPlane, ::com::rdk::hal::planecontrol::Property::VISIBLE, 1);
         const bool connected = graphicsBackground.connectPlaneControlProvider(graphicsPlane);
@@ -622,7 +687,6 @@ void PlaneControlTest::run()
             {
                 UT_LOG_INFO("Skipping ALPHA for plane %d: supportsAlpha is false",
                             map.destinationPlaneIndex);
-                GTEST_SKIP() << "Skipping ALPHA for plane " << map.destinationPlaneIndex << ": supportsAlpha is false";
                 continue;
             }
 
@@ -639,6 +703,53 @@ void PlaneControlTest::run()
                          mPlaneConfig.testName.c_str(), alpha);
                 bool result = askUserYesNo(prompt);
                 UT_ASSERT_TRUE(result);
+            }
+        }
+
+        /* Cleanup only, not part of the Alpha check: failures here are warnings, not test failures.
+         * The background buffer is on display. If the provider allows a second framebuffer, show a
+         * transparent one so the plane does not keep the background; otherwise hide the plane before
+         * destroying the only buffer. */
+        const int32_t maxGraphicsFrameBuffers = graphicsBackground.getMaxGraphicsFrameBuffers();
+        bool clearedWithTransparentBuffer = false;
+        if (maxGraphicsFrameBuffers >= 2)
+        {
+            PlaneControlGraphicsController::GraphicsFbClientBuffer transparentBuffer;
+            UT_LOG_INFO("Clearing graphics plane %d with a transparent buffer before destroying the buffers", graphicsPlane);
+            if (graphicsBackground.createGraphicsFbBuffer(1280, 720, transparentBuffer))
+            {
+                clearedWithTransparentBuffer = graphicsBackground.commitTransparentBuffer(transparentBuffer);
+                if (!graphicsBackground.destroyGraphicsFbBuffer(transparentBuffer))
+                {
+                    UT_LOG_WARNING("Failed to destroy transparent buffer for plane %d", graphicsPlane);
+                }
+            }
+            if (!clearedWithTransparentBuffer)
+            {
+                UT_LOG_WARNING("Transparent buffer clear failed for plane %d; falling back to VISIBLE=0", graphicsPlane);
+            }
+        }
+        else
+        {
+            UT_LOG_INFO("maxGraphicsFrameBuffers=%d for plane %d: no second buffer for a transparent clear, using VISIBLE=0",
+                        maxGraphicsFrameBuffers, graphicsPlane);
+        }
+        if (!clearedWithTransparentBuffer)
+        {
+            ::com::rdk::hal::PropertyValue hideValue;
+            hideValue.value = ::com::rdk::hal::PropertyValue::Value::make<
+                ::com::rdk::hal::PropertyValue::Value::intValue>(0);
+            bool hidden = false;
+            ::android::binder::Status hideStatus = gPlaneControlservice->setProperty(
+                graphicsPlane, ::com::rdk::hal::planecontrol::Property::VISIBLE, hideValue, &hidden);
+            if (!hideStatus.isOk() || !hidden)
+            {
+                UT_LOG_WARNING("VISIBLE=0 before destroying the background failed for plane %d", graphicsPlane);
+            }
+            else
+            {
+                UT_LOG_INFO("Graphics plane %d set to VISIBLE=0; it may still show the last frame if the HAL does not hide it",
+                            graphicsPlane);
             }
         }
 
@@ -743,8 +854,8 @@ void PlaneControlTest::run()
             std::this_thread::sleep_for(std::chrono::milliseconds(mPlaneConfig.delay_between_steps));
             char prompt[256];
             snprintf(prompt, sizeof(prompt),
-                     "Validate %s: did plane Size change ?",
-                     mPlaneConfig.testName.c_str());
+                     "Validate %s: plane size is now %ux%u. Did the plane size change?",
+                     mPlaneConfig.testName.c_str(), size.second, size.first);
             bool result = askUserYesNo(prompt);
             UT_LOG_INFO("WindowSize validation completed for planeIndex=%d: result=%s",
                         map.destinationPlaneIndex, result ? "yes" : "no");
@@ -764,6 +875,7 @@ void PlaneControlTest::run()
 
         for (const auto& index : graphicsPlaneIndex)
         {
+            GraphicsPlaneVisibleGuard graphicsVisibleGuard(index);
             setAndVerifyIntProperty(
                 index, ::com::rdk::hal::planecontrol::Property::VISIBLE, 1);
             if (clientMode)
@@ -889,6 +1001,11 @@ void PlaneControlTest::run()
                         std::this_thread::sleep_for(std::chrono::milliseconds(mPlaneConfig.delay_between_steps));
                     }
                 }
+
+                /* fb1 is on display; clear the screen with fb2 (released) before destroying the buffers */
+                UT_LOG_INFO("Clearing graphics plane %d with a transparent buffer before destroying the buffers", index);
+                UT_ASSERT_TRUE(graphicsClient.commitTransparentBuffer(fb2))
+                    << "Transparent buffer commit failed for plane: " << index;
 
                 UT_ASSERT_TRUE(graphicsClient.destroyGraphicsFbBuffer(fb1.graphicsFbId))
                     << "destroyGraphicsFbBuffer FB1 failed for plane: " << index;

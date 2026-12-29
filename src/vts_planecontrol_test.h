@@ -233,6 +233,22 @@ public:
         mWaitForFirstFrameRendered = std::move(waitForFirstFrameRendered);
     }
 
+    /**
+     * @brief Sets how to wait for the video to be paused on its last frame.
+     *
+     * run() calls this before it changes the plane properties, so the user is asked about a still
+     * picture. Leave it unset when there is no video to pause (e.g. an HDMI input source).
+     */
+    void setPausedPictureWait(std::function<bool()> waitForPausedPicture)
+    {
+        mWaitForPausedPicture = std::move(waitForPausedPicture);
+    }
+
+    /**
+     * @brief True for the tests that ask the user about a picture that must stay on the screen.
+     */
+    static bool pausesOnLastFrame(const std::string& testName);
+
 private:
     void startInputSources();
     void stopInputSources();
@@ -253,6 +269,7 @@ private:
     std::vector<int32_t> mStartedHDMIInputs;
     std::vector<int32_t> mStartedCompositeInputs;
     std::function<bool()> mWaitForFirstFrameRendered;
+    std::function<bool()> mWaitForPausedPicture;
 };
 
 #endif // __VTS_PLANECONTROL_TEST_H__
