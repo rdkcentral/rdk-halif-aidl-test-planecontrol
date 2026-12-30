@@ -456,11 +456,17 @@ void PlaneControlTest::run()
     }
     if (mPlaneConfig.testName == "Planecontrol_Swapping")
     {
-        /* Swap planes in one setVideoSourceDestinationPlaneMapping() call: no unmapped interval, so the sink
-         * presents every frame and the FRAMES_PRESENTED check stays valid */
+        // Swap planes
         aidl_return = false;
         if (mPlaneConfig.planeMappings.size() >= 2)
         {
+            auto unmapMappings = mPlaneConfig.planeMappings;
+            for (auto& mapping : unmapMappings)
+            {
+                mapping.destinationPlaneIndex = -1;
+            }
+            PLANE_CONTROL_SET_VIDEO_SOURCE_MAPPING_POS(unmapMappings, aidl_return);
+
             const auto firstSourceType = mPlaneConfig.planeMappings.front().sourceType;
             const auto firstSourceIndex = mPlaneConfig.planeMappings.front().sourceIndex;
             for (size_t i = 0; i < mPlaneConfig.planeMappings.size() - 1; i++)
@@ -617,7 +623,7 @@ void PlaneControlTest::run()
             std::this_thread::sleep_for(std::chrono::milliseconds(mPlaneConfig.delay_between_steps));
         }
     }
-    // Alpha (planes without supportsAlpha are skipped before the playback starts, see runSingleProcessTest())
+    // Alpha (a step where no plane supports alpha is skipped before the playback, see runSingleProcessTest())
     if (mPlaneConfig.testName == "Planecontrol_Alpha")
     {
         aidl_return = false;
@@ -630,6 +636,15 @@ void PlaneControlTest::run()
                 UT_ASSERT_TRUE(false) << "No capabilities for video plane " << videoPlane;
                 continue;
             }
+            if (!videoCap.supportsAlpha)
+            {
+                UT_LOG_INFO("Skipping ALPHA for plane %d: supportsAlpha is false", videoPlane);
+                continue;
+            }
+
+            /* Default geometry (Property.aidl) unless the test configuration sets it */
+            int32_t videoX = 0;
+            int32_t videoY = 0;
             int32_t videoWidth = videoCap.maxWidth;
             int32_t videoHeight = videoCap.maxHeight;
             if (i < mPlaneConfig.size.size())
@@ -637,8 +652,14 @@ void PlaneControlTest::run()
                 videoHeight = static_cast<int32_t>(mPlaneConfig.size[i].first);
                 videoWidth = static_cast<int32_t>(mPlaneConfig.size[i].second);
             }
-            UT_ASSERT_TRUE(setPlaneGeometry(videoPlane, 0, 0, videoWidth, videoHeight))
-                << "Failed to set video plane " << videoPlane << " to " << videoWidth << "x" << videoHeight;
+            if (i < mPlaneConfig.positions.size())
+            {
+                videoX = static_cast<int32_t>(mPlaneConfig.positions[i].first);
+                videoY = static_cast<int32_t>(mPlaneConfig.positions[i].second);
+            }
+            UT_ASSERT_TRUE(setPlaneGeometry(videoPlane, videoX, videoY, videoWidth, videoHeight))
+                << "Failed to set video plane " << videoPlane << " to X=" << videoX << ", Y=" << videoY << ", "
+                << videoWidth << "x" << videoHeight;
 
             /* Small blue box in the centre of the video, as a fixed reference while the video fades in from black.
              * The graphics plane is above the video by default, so it is resized to the box and does not cover the
@@ -655,7 +676,9 @@ void PlaneControlTest::run()
                 /* A quarter of the video size, converted to the graphics plane reference frame */
                 const int32_t boxWidth = videoWidth * graphicsCap.frameWidth / videoCap.frameWidth / 4;
                 const int32_t boxHeight = videoHeight * graphicsCap.frameHeight / videoCap.frameHeight / 4;
-                boxShown = setPlaneGeometry(graphicsPlane, boxWidth * 3 / 2, boxHeight * 3 / 2, boxWidth, boxHeight) &&
+                const int32_t boxX = videoX * graphicsCap.frameWidth / videoCap.frameWidth + boxWidth * 3 / 2;
+                const int32_t boxY = videoY * graphicsCap.frameHeight / videoCap.frameHeight + boxHeight * 3 / 2;
+                boxShown = setPlaneGeometry(graphicsPlane, boxX, boxY, boxWidth, boxHeight) &&
                            graphics.connectPlaneControlProvider(graphicsPlane) &&
                            graphics.createAndCommitSolidColorBuffer(boxWidth, boxHeight, 0, 160, 255, boxBuffer);
             }
@@ -686,7 +709,8 @@ void PlaneControlTest::run()
 
             if (hasGraphics)
             {
-                /* Show a transparent frame before destroying the box, for a HAL that keeps the last frame on the screen */
+                /* Show a transparent frame before destroying the box, for a HAL that keeps the last frame on the
+                 * screen. If that is not possible, VISIBLE=0 hides the plane. */
                 PlaneControlGraphicsController::GraphicsFbClientBuffer clearBuffer;
                 if (boxShown && graphics.getMaxGraphicsFrameBuffers() >= 2 &&
                     graphics.createGraphicsFbBuffer(boxBuffer.width, boxBuffer.height, clearBuffer))
@@ -694,12 +718,13 @@ void PlaneControlTest::run()
                     graphics.commitTransparentBuffer(clearBuffer);
                 }
                 setAndVerifyIntProperty(graphicsPlane, ::com::rdk::hal::planecontrol::Property::VISIBLE, 0);
-                graphics.destroyGraphicsFbBuffer(clearBuffer);
-                graphics.destroyGraphicsFbBuffer(boxBuffer);
-                /* Back to the default geometry */
-                if (!setPlaneGeometry(graphicsPlane, 0, 0, graphicsCap.maxWidth, graphicsCap.maxHeight))
+                bool cleaned = graphics.destroyGraphicsFbBuffer(clearBuffer);
+                cleaned = graphics.destroyGraphicsFbBuffer(boxBuffer) && cleaned;
+                /* Back to the default geometry (Property.aidl) */
+                cleaned = setPlaneGeometry(graphicsPlane, 0, 0, graphicsCap.maxWidth, graphicsCap.maxHeight) && cleaned;
+                if (!cleaned)
                 {
-                    UT_LOG_WARNING("Graphics plane %d geometry was not restored", graphicsPlane);
+                    UT_LOG_WARNING("Graphics plane %d was not fully cleaned up after the Alpha test", graphicsPlane);
                 }
             }
         }

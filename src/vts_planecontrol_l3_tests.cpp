@@ -790,13 +790,19 @@ public:
                                     capability.planeIndex);
                                 return true;
                             }
-                            /* Checked before the playback starts, so an unsupported plane is skipped, not played */
-                            if (planeConfig.testName == "Planecontrol_Alpha" && !capability.supportsAlpha)
-                            {
-                                UT_LOG_INFO("Skipping ALPHA for plane %d: supportsAlpha is false",
-                                            capability.planeIndex);
-                                return true;
-                            }
+                        }
+                        /* Skip the step before the playback only if none of its planes supports alpha. With mixed
+                         * planes the step runs, and PlaneControlTest::run() skips only the unsupported planes. */
+                        if (planeConfig.testName == "Planecontrol_Alpha" &&
+                            std::none_of(planeConfig.planeMappings.begin(), planeConfig.planeMappings.end(),
+                                [&videoCapabilities](const auto& mapping)
+                                {
+                                    return mapping.sourceType != ::com::rdk::hal::planecontrol::SourceType::NONE &&
+                                           videoCapabilities[mapping.destinationPlaneIndex].supportsAlpha;
+                                }))
+                        {
+                            UT_LOG_INFO("Skipping ALPHA step: supportsAlpha is false for all mapped planes");
+                            return true;
                         }
                         return false;
                     }),
