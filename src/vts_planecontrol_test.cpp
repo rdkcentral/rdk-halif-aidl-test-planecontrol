@@ -661,6 +661,21 @@ void PlaneControlTest::run()
                 << "Failed to set video plane " << videoPlane << " to X=" << videoX << ", Y=" << videoY << ", "
                 << videoWidth << "x" << videoHeight;
 
+            /* run() made every mapped plane visible: hide the others during this check, so only black is behind the
+             * video and nothing covers it */
+            const auto setOtherPlanesVisible = [&](int32_t visible)
+            {
+                for (const auto& other : mPlaneConfig.planeMappings)
+                {
+                    if (other.destinationPlaneIndex != videoPlane)
+                    {
+                        setAndVerifyIntProperty(other.destinationPlaneIndex,
+                            ::com::rdk::hal::planecontrol::Property::VISIBLE, visible);
+                    }
+                }
+            };
+            setOtherPlanesVisible(0);
+
             /* Small blue box in the centre of the video, as a fixed reference while the video fades in from black.
              * The graphics plane is above the video by default, so it is resized to the box and does not cover the
              * video. It is only a visual aid: the test continues if it cannot be shown. */
@@ -682,11 +697,12 @@ void PlaneControlTest::run()
                            graphics.connectPlaneControlProvider(graphicsPlane) &&
                            graphics.createAndCommitSolidColorBuffer(boxWidth, boxHeight, 0, 160, 255, boxBuffer);
             }
-            if (boxShown)
+            if (hasGraphics)
             {
-                setAndVerifyIntProperty(graphicsPlane, ::com::rdk::hal::planecontrol::Property::VISIBLE, 1);
+                /* Without the box the graphics plane is hidden, so it cannot cover the video */
+                setAndVerifyIntProperty(graphicsPlane, ::com::rdk::hal::planecontrol::Property::VISIBLE, boxShown ? 1 : 0);
             }
-            else
+            if (!boxShown)
             {
                 UT_LOG_WARNING("Blue reference box not shown, continuing without it");
             }
@@ -727,6 +743,7 @@ void PlaneControlTest::run()
                     UT_LOG_WARNING("Graphics plane %d was not fully cleaned up after the Alpha test", graphicsPlane);
                 }
             }
+            setOtherPlanesVisible(1);
         }
     }
     // Dynamic Range
