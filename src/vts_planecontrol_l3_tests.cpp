@@ -790,13 +790,20 @@ public:
                                     capability.planeIndex);
                                 return true;
                             }
+                            /* Checked before the playback starts, so an unsupported plane is skipped, not played */
+                            if (planeConfig.testName == "Planecontrol_Alpha" && !capability.supportsAlpha)
+                            {
+                                UT_LOG_INFO("Skipping ALPHA for plane %d: supportsAlpha is false",
+                                            capability.planeIndex);
+                                return true;
+                            }
                         }
                         return false;
                     }),
                 planeConfigs.end());
             if (planeConfigs.empty())
             {
-                UT_IGNORE_TEST() << "No step left to run: the configured source types are not supported by the planes";
+                UT_IGNORE_TEST() << "No step left to run: the source type or feature is not supported by the planes";
                 return;
             }
         }
