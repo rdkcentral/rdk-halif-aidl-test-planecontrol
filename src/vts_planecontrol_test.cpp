@@ -125,6 +125,19 @@ static bool getPlaneCapability(int32_t planeIndex, ::com::rdk::hal::planecontrol
     return true;
 }
 
+/* Sets position and size of a plane in one call; false if the HAL does not accept it */
+static bool setPlaneGeometry(int32_t planeIndex, int32_t x, int32_t y, int32_t width, int32_t height)
+{
+    using Property = ::com::rdk::hal::planecontrol::Property;
+    std::vector<::com::rdk::hal::planecontrol::PropertyKVPair> properties;
+    PLANE_CONTROL_ADD_PROP_TO_LIST(properties, Property::X, x);
+    PLANE_CONTROL_ADD_PROP_TO_LIST(properties, Property::Y, y);
+    PLANE_CONTROL_ADD_PROP_TO_LIST(properties, Property::WIDTH, width);
+    PLANE_CONTROL_ADD_PROP_TO_LIST(properties, Property::HEIGHT, height);
+    bool accepted = false;
+    return gPlaneControlservice->setPropertyMultiAtomic(planeIndex, properties, &accepted).isOk() && accepted;
+}
+
 // ---------------------------------------------------------------------------
 // checkPlaneMappings
 // ---------------------------------------------------------------------------
@@ -610,152 +623,128 @@ void PlaneControlTest::run()
             std::this_thread::sleep_for(std::chrono::milliseconds(mPlaneConfig.delay_between_steps));
         }
     }
-    // Alpha
+    // Alpha (a step where no plane supports alpha is skipped before the playback, see runSingleProcessTest())
     if (mPlaneConfig.testName == "Planecontrol_Alpha")
     {
         aidl_return = false;
-        UT_ASSERT_TRUE(!graphicsPlaneIndex.empty())
-            << "Planecontrol_Alpha requires an advertised GRAPHICS plane";
-        if (graphicsPlaneIndex.empty())
-        {
-            return;
-        }
-
-        /* Skip before the graphics background is drawn: a later skip would leave it on the display */
-        const bool anyPlaneSupportsAlpha = std::any_of(
-            mPlaneConfig.planeMappings.begin(), mPlaneConfig.planeMappings.end(),
-            [](const auto& map)
-            {
-                const planeControl_Cap* cap = findPlaneProfile(map.destinationPlaneIndex);
-                return cap != nullptr && cap->supportsAlpha;
-            });
-        if (!anyPlaneSupportsAlpha)
-        {
-            GTEST_SKIP() << "Skipping ALPHA: supportsAlpha is false for all mapped planes";
-        }
-
-        PlaneControlGraphicsController graphicsBackground;
-        const int32_t graphicsPlane = graphicsPlaneIndex.front();
-        GraphicsPlaneVisibleGuard graphicsVisibleGuard(graphicsPlane);
-        setAndVerifyIntProperty(
-            graphicsPlane, ::com::rdk::hal::planecontrol::Property::VISIBLE, 1);
-        const bool connected = graphicsBackground.connectPlaneControlProvider(graphicsPlane);
-        UT_ASSERT_TRUE(connected)
-            << "Failed to connect graphics framebuffer provider for plane " << graphicsPlane;
-        if (!connected)
-        {
-            return;
-        }
-
-        PlaneControlGraphicsController::GraphicsFbClientBuffer backgroundBuffer;
-        const bool backgroundReady = graphicsBackground.createAndCommitSolidColorBuffer(
-            1280, 720, 0, 160, 255, backgroundBuffer);
-        UT_ASSERT_TRUE(backgroundReady)
-            << "Failed to create and commit 1280x720 graphics background for plane "
-            << graphicsPlane;
-        if (!backgroundReady)
-        {
-            return;
-        }
-
-        UT_LOG_INFO("Committed graphics background on planeIndex=%d, framebuffer=%dx%d",
-                    graphicsPlane, backgroundBuffer.width, backgroundBuffer.height);
-
-        const std::vector<uint32_t> alphaLevels = {0, 64, 128, 192, 255};
         for (size_t i = 0; i < mPlaneConfig.planeMappings.size(); ++i)
         {
-            const auto& map = mPlaneConfig.planeMappings[i];
-            if (i < mPlaneConfig.size.size())
+            const int32_t videoPlane = mPlaneConfig.planeMappings[i].destinationPlaneIndex;
+            ::com::rdk::hal::planecontrol::PlaneCapabilities videoCap;
+            if (!getPlaneCapability(videoPlane, videoCap))
             {
-                const auto& [height, width] = mPlaneConfig.size[i];
-                UT_LOG_INFO("Sizing Alpha video planeIndex=%d to height=%u, width=%u",
-                            map.destinationPlaneIndex, height, width);
-                ::com::rdk::hal::PropertyValue sizeValue;
-                sizeValue.value = ::com::rdk::hal::PropertyValue::Value::make<
-                    ::com::rdk::hal::PropertyValue::Value::intValue>(height);
-                PLANE_CONTROL_SET_PROPERTY_POS(map.destinationPlaneIndex,
-                    ::com::rdk::hal::planecontrol::Property::HEIGHT, sizeValue, aidl_return);
-                sizeValue.value = ::com::rdk::hal::PropertyValue::Value::make<
-                    ::com::rdk::hal::PropertyValue::Value::intValue>(width);
-                PLANE_CONTROL_SET_PROPERTY_POS(map.destinationPlaneIndex,
-                    ::com::rdk::hal::planecontrol::Property::WIDTH, sizeValue, aidl_return);
+                UT_ASSERT_TRUE(false) << "No capabilities for video plane " << videoPlane;
+                continue;
             }
-
-            ::com::rdk::hal::PropertyValue propertyValue;
-            const planeControl_Cap* cap = findPlaneProfile(map.destinationPlaneIndex);
-            if (cap == nullptr || !cap->supportsAlpha)
+            if (!videoCap.supportsAlpha)
             {
-                UT_LOG_INFO("Skipping ALPHA for plane %d: supportsAlpha is false",
-                            map.destinationPlaneIndex);
+                UT_LOG_INFO("Skipping ALPHA for plane %d: supportsAlpha is false", videoPlane);
                 continue;
             }
 
-            for (const uint32_t alpha : alphaLevels)
+            /* Default geometry (Property.aidl) unless the test configuration sets it */
+            int32_t videoX = 0;
+            int32_t videoY = 0;
+            int32_t videoWidth = videoCap.maxWidth;
+            int32_t videoHeight = videoCap.maxHeight;
+            if (i < mPlaneConfig.size.size())
             {
-                propertyValue.value = ::com::rdk::hal::PropertyValue::Value::make<
+                videoHeight = static_cast<int32_t>(mPlaneConfig.size[i].first);
+                videoWidth = static_cast<int32_t>(mPlaneConfig.size[i].second);
+            }
+            if (i < mPlaneConfig.positions.size())
+            {
+                videoX = static_cast<int32_t>(mPlaneConfig.positions[i].first);
+                videoY = static_cast<int32_t>(mPlaneConfig.positions[i].second);
+            }
+            UT_ASSERT_TRUE(setPlaneGeometry(videoPlane, videoX, videoY, videoWidth, videoHeight))
+                << "Failed to set video plane " << videoPlane << " to X=" << videoX << ", Y=" << videoY << ", "
+                << videoWidth << "x" << videoHeight;
+
+            /* run() made every mapped plane visible: hide the others during this check, so only black is behind the
+             * video and nothing covers it */
+            const auto setOtherPlanesVisible = [&](int32_t visible)
+            {
+                for (const auto& other : mPlaneConfig.planeMappings)
+                {
+                    if (other.destinationPlaneIndex != videoPlane)
+                    {
+                        setAndVerifyIntProperty(other.destinationPlaneIndex,
+                            ::com::rdk::hal::planecontrol::Property::VISIBLE, visible);
+                    }
+                }
+            };
+            setOtherPlanesVisible(0);
+
+            /* Small blue box in the centre of the video, as a fixed reference while the video fades in from black.
+             * The graphics plane is above the video by default, so it is resized to the box and does not cover the
+             * video. It is only a visual aid: the test continues if it cannot be shown. */
+            PlaneControlGraphicsController graphics;
+            PlaneControlGraphicsController::GraphicsFbClientBuffer boxBuffer;
+            ::com::rdk::hal::planecontrol::PlaneCapabilities graphicsCap;
+            const int32_t graphicsPlane = graphicsPlaneIndex.empty() ? -1 : graphicsPlaneIndex.front();
+            const bool hasGraphics = graphicsPlane >= 0 && getPlaneCapability(graphicsPlane, graphicsCap) &&
+                                     videoCap.frameWidth > 0 && videoCap.frameHeight > 0;
+            bool boxShown = false;
+            if (hasGraphics)
+            {
+                /* A quarter of the video size, converted to the graphics plane reference frame */
+                const int32_t boxWidth = videoWidth * graphicsCap.frameWidth / videoCap.frameWidth / 4;
+                const int32_t boxHeight = videoHeight * graphicsCap.frameHeight / videoCap.frameHeight / 4;
+                const int32_t boxX = videoX * graphicsCap.frameWidth / videoCap.frameWidth + boxWidth * 3 / 2;
+                const int32_t boxY = videoY * graphicsCap.frameHeight / videoCap.frameHeight + boxHeight * 3 / 2;
+                boxShown = setPlaneGeometry(graphicsPlane, boxX, boxY, boxWidth, boxHeight) &&
+                           graphics.connectPlaneControlProvider(graphicsPlane) &&
+                           graphics.createAndCommitSolidColorBuffer(boxWidth, boxHeight, 0, 160, 255, boxBuffer);
+            }
+            if (hasGraphics)
+            {
+                /* Without the box the graphics plane is hidden, so it cannot cover the video */
+                setAndVerifyIntProperty(graphicsPlane, ::com::rdk::hal::planecontrol::Property::VISIBLE, boxShown ? 1 : 0);
+            }
+            if (!boxShown)
+            {
+                UT_LOG_WARNING("Blue reference box not shown, continuing without it");
+            }
+
+            for (const int32_t alpha : {0, 64, 128, 192, 255})
+            {
+                ::com::rdk::hal::PropertyValue alphaValue;
+                alphaValue.value = ::com::rdk::hal::PropertyValue::Value::make<
                     ::com::rdk::hal::PropertyValue::Value::intValue>(alpha);
-                PLANE_CONTROL_SET_PROPERTY_POS(map.destinationPlaneIndex,
-                    ::com::rdk::hal::planecontrol::Property::ALPHA, propertyValue, aidl_return);
+                PLANE_CONTROL_SET_PROPERTY_POS(videoPlane,
+                    ::com::rdk::hal::planecontrol::Property::ALPHA, alphaValue, aidl_return);
                 std::this_thread::sleep_for(std::chrono::milliseconds(mPlaneConfig.delay_between_steps));
                 char prompt[256];
                 snprintf(prompt, sizeof(prompt),
-                         "Validate %s: video plane alpha is %u over the graphics background. Is the blend correct?",
-                         mPlaneConfig.testName.c_str(), alpha);
-                bool result = askUserYesNo(prompt);
-                UT_ASSERT_TRUE(result);
+                         "Validate %s: alpha is %d. Is the video about %d%% visible over black%s?",
+                         mPlaneConfig.testName.c_str(), alpha, (alpha * 100 + 127) / 255,
+                         boxShown ? ", with a solid blue box in its centre" : "");
+                UT_ASSERT_TRUE(askUserYesNo(prompt));
             }
-        }
 
-        /* Cleanup only, not part of the Alpha check: failures here are warnings, not test failures.
-         * The background buffer is on display. If the provider allows a second framebuffer, show a
-         * transparent one so the plane does not keep the background; otherwise hide the plane before
-         * destroying the only buffer. */
-        const int32_t maxGraphicsFrameBuffers = graphicsBackground.getMaxGraphicsFrameBuffers();
-        bool clearedWithTransparentBuffer = false;
-        if (maxGraphicsFrameBuffers >= 2)
-        {
-            PlaneControlGraphicsController::GraphicsFbClientBuffer transparentBuffer;
-            UT_LOG_INFO("Clearing graphics plane %d with a transparent buffer before destroying the buffers", graphicsPlane);
-            if (graphicsBackground.createGraphicsFbBuffer(1280, 720, transparentBuffer))
+            if (hasGraphics)
             {
-                clearedWithTransparentBuffer = graphicsBackground.commitTransparentBuffer(transparentBuffer);
-                if (!graphicsBackground.destroyGraphicsFbBuffer(transparentBuffer))
+                /* Show a transparent frame before destroying the box, for a HAL that keeps the last frame on the
+                 * screen. If that is not possible, VISIBLE=0 hides the plane. */
+                PlaneControlGraphicsController::GraphicsFbClientBuffer clearBuffer;
+                if (boxShown && graphics.getMaxGraphicsFrameBuffers() >= 2 &&
+                    graphics.createGraphicsFbBuffer(boxBuffer.width, boxBuffer.height, clearBuffer))
                 {
-                    UT_LOG_WARNING("Failed to destroy transparent buffer for plane %d", graphicsPlane);
+                    graphics.commitTransparentBuffer(clearBuffer);
+                }
+                setAndVerifyIntProperty(graphicsPlane, ::com::rdk::hal::planecontrol::Property::VISIBLE, 0);
+                bool cleaned = graphics.destroyGraphicsFbBuffer(clearBuffer);
+                cleaned = graphics.destroyGraphicsFbBuffer(boxBuffer) && cleaned;
+                /* Back to the default geometry (Property.aidl) */
+                cleaned = setPlaneGeometry(graphicsPlane, 0, 0, graphicsCap.maxWidth, graphicsCap.maxHeight) && cleaned;
+                if (!cleaned)
+                {
+                    UT_LOG_WARNING("Graphics plane %d was not fully cleaned up after the Alpha test", graphicsPlane);
                 }
             }
-            if (!clearedWithTransparentBuffer)
-            {
-                UT_LOG_WARNING("Transparent buffer clear failed for plane %d; falling back to VISIBLE=0", graphicsPlane);
-            }
+            setOtherPlanesVisible(1);
         }
-        else
-        {
-            UT_LOG_INFO("maxGraphicsFrameBuffers=%d for plane %d: no second buffer for a transparent clear, using VISIBLE=0",
-                        maxGraphicsFrameBuffers, graphicsPlane);
-        }
-        if (!clearedWithTransparentBuffer)
-        {
-            ::com::rdk::hal::PropertyValue hideValue;
-            hideValue.value = ::com::rdk::hal::PropertyValue::Value::make<
-                ::com::rdk::hal::PropertyValue::Value::intValue>(0);
-            bool hidden = false;
-            ::android::binder::Status hideStatus = gPlaneControlservice->setProperty(
-                graphicsPlane, ::com::rdk::hal::planecontrol::Property::VISIBLE, hideValue, &hidden);
-            if (!hideStatus.isOk() || !hidden)
-            {
-                UT_LOG_WARNING("VISIBLE=0 before destroying the background failed for plane %d", graphicsPlane);
-            }
-            else
-            {
-                UT_LOG_INFO("Graphics plane %d set to VISIBLE=0; it may still show the last frame if the HAL does not hide it",
-                            graphicsPlane);
-            }
-        }
-
-        UT_ASSERT_TRUE(graphicsBackground.destroyGraphicsFbBuffer(backgroundBuffer))
-            << "Failed to destroy graphics background for plane " << graphicsPlane;
-        graphicsBackground.disconnectPlaneControlProvider();
     }
     // Dynamic Range
     if (mPlaneConfig.testName == "Planecontrol_Dynamicrange")

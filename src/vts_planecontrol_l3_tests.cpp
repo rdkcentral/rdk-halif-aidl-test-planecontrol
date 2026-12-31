@@ -791,12 +791,25 @@ public:
                                 return true;
                             }
                         }
+                        /* Skip the step before the playback only if none of its planes supports alpha. With mixed
+                         * planes the step runs, and PlaneControlTest::run() skips only the unsupported planes. */
+                        if (planeConfig.testName == "Planecontrol_Alpha" &&
+                            std::none_of(planeConfig.planeMappings.begin(), planeConfig.planeMappings.end(),
+                                [&videoCapabilities](const auto& mapping)
+                                {
+                                    return mapping.sourceType != ::com::rdk::hal::planecontrol::SourceType::NONE &&
+                                           videoCapabilities[mapping.destinationPlaneIndex].supportsAlpha;
+                                }))
+                        {
+                            UT_LOG_INFO("Skipping ALPHA step: supportsAlpha is false for all mapped planes");
+                            return true;
+                        }
                         return false;
                     }),
                 planeConfigs.end());
             if (planeConfigs.empty())
             {
-                UT_IGNORE_TEST() << "No step left to run: the configured source types are not supported by the planes";
+                UT_IGNORE_TEST() << "No step left to run: the source type or feature is not supported by the planes";
                 return;
             }
         }
