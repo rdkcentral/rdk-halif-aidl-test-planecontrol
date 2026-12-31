@@ -302,16 +302,15 @@ bool askUserYesNo(const std::string& question)
     bool showQuestion = true;
     while (true)
     {
-        if (showQuestion)
-        {
-            UT_LOG("%s (yes/no): ", question.c_str());
-        }
-        showQuestion = true;
+        // Printed directly (not via UT_LOG) so the prompt is shown at any UT_LOG_LEVEL
+        std::printf("%s (yes/no): ", question.c_str());
+        std::fflush(stdout);
 
         std::string input;
         if (!std::getline(std::cin, input))
         {
-            UT_LOG("No user input available (EOF)");
+            std::printf("No user input available (EOF)\n");
+            std::fflush(stdout);
             return false;
         }
 
@@ -342,7 +341,8 @@ bool askUserYesNo(const std::string& question)
             return false;
         }
 
-        UT_LOG("Invalid input. Please type \"yes\" or \"no\".");
+        std::printf("Invalid input. Please type \"yes\" or \"no\".\n");
+        std::fflush(stdout);
     }
 }
 
